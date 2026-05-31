@@ -1,0 +1,90 @@
+{
+  "title": "Wan2.2 IT2V 5B 训练框架",
+  "subtitle": "内置 Wan2.2 源码 + TI2V 权重 + metadata 驱动的 flow-matching 训练",
+  "canvas": {
+    "width": 1600,
+    "height": 1000
+  },
+  "sections": [
+    {
+      "id": "config",
+      "label": "实验配置 (YAML)",
+      "items": [
+        "configs/wan22_it2v_5b.yaml",
+        "model: 权重 / 精度 / 可训练模块",
+        "data: metadata / bucket / 分辨率",
+        "training: 优化器 / 调度器 / checkpoint",
+        "distributed: torchrun / FSDP / NCCL"
+      ]
+    },
+    {
+      "id": "scripts",
+      "label": "启动入口 (Scripts)",
+      "items": [
+        "scripts/train_single_node.sh",
+        "scripts/train_multinode.sh",
+        "scripts/train_smoke_single_step.sh",
+        "scripts/infer_smoke_ti2v.sh"
+      ]
+    },
+    {
+      "id": "runtime",
+      "label": "运行时配置",
+      "items": [
+        "CUDA_VISIBLE_DEVICES / MASTER_PORT",
+        "PYTHONPATH=src",
+        "NCCL / TORCH_NCCL_*",
+        "冒烟测试使用 --set 覆盖配置"
+      ]
+    },
+    {
+      "id": "inputs",
+      "label": "数据与模型资源",
+      "items": [
+        "metadata_wan_fps24_v3.jsonl",
+        "videos_fps24/*.mp4",
+        "ovi_general_prompt_emb/*.safetensors",
+        "Wan2.2-TI2V-5B 权重",
+        "src/wan 内置 Wan2.2 源码"
+      ]
+    },
+    {
+      "id": "experiment",
+      "label": "Experiment (训练编排)",
+      "items": [
+        "WanIT2VDataset -> bucket sampler -> collate",
+        "WanModel + Wan2_2_VAE + 可选 T5",
+        "FlowMatchScheduler + 首帧 clean latent 条件",
+        "前向 -> velocity loss -> 反向 -> optimizer"
+      ]
+    },
+    {
+      "id": "outputs",
+      "label": "输出与产物",
+      "items": [
+        "logs/debug/checkpoints",
+        "tensorboard/events",
+        "/tmp 下的冒烟测试输出",
+        "checkpoint 内保存配置快照"
+      ]
+    },
+    {
+      "id": "infra",
+      "label": "基础设施",
+      "items": [
+        "GPU / 多 GPU",
+        "NCCL / FSDP",
+        "NAS / 本地磁盘",
+        "Python / PyTorch / CUDA"
+      ]
+    }
+  ],
+  "edges": [
+    {"from": "config", "to": "scripts", "type": "main"},
+    {"from": "runtime", "to": "scripts", "type": "config"},
+    {"from": "scripts", "to": "experiment", "type": "main"},
+    {"from": "inputs", "to": "experiment", "type": "main"},
+    {"from": "experiment", "to": "outputs", "type": "artifact"},
+    {"from": "infra", "to": "experiment", "type": "runtime"}
+  ]
+}

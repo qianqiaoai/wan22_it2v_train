@@ -1,0 +1,260 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" role="img" aria-labelledby="title desc">
+  <title id="title">Wan2.2 IT2V 5B 训练框架架构图</title>
+  <desc id="desc">展示当前项目的配置、启动脚本、数据与模型资源、训练编排、输出产物和基础设施之间的关系。</desc>
+  <defs>
+    <linearGradient id="blueHeader" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0B63D8"/>
+      <stop offset="100%" stop-color="#0F84E8"/>
+    </linearGradient>
+    <linearGradient id="tealHeader" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#007E7A"/>
+      <stop offset="100%" stop-color="#079A8A"/>
+    </linearGradient>
+    <linearGradient id="steelHeader" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#6B7C8F"/>
+      <stop offset="100%" stop-color="#8A9AAD"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-12%" y="-12%" width="124%" height="124%">
+      <feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#14304A" flood-opacity="0.14"/>
+    </filter>
+    <marker id="arrowBlue" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto">
+      <path d="M 0 0 L 12 6 L 0 12 z" fill="#0B63D8"/>
+    </marker>
+    <marker id="arrowTeal" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto">
+      <path d="M 0 0 L 12 6 L 0 12 z" fill="#00897B"/>
+    </marker>
+    <marker id="arrowDark" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto">
+      <path d="M 0 0 L 12 6 L 0 12 z" fill="#26364A"/>
+    </marker>
+    <style>
+      .bg { fill: #F8FAFC; }
+      .title { font: 700 48px "Source Han Serif SC", "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", "SimHei", Arial, sans-serif; fill: #0B1740; letter-spacing: 0; }
+      .subtitle { font: 600 22px "Source Han Serif SC", "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", "SimHei", Arial, sans-serif; fill: #1155AA; }
+      .tagline { font: 400 16px "Source Han Serif SC", "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", "SimHei", Arial, sans-serif; fill: #42526E; }
+      .panel { fill: #FFFFFF; stroke: #0B63D8; stroke-width: 1.8; rx: 9; filter: url(#cardShadow); }
+      .panel-teal { fill: #FFFFFF; stroke: #007E7A; stroke-width: 1.8; rx: 9; filter: url(#cardShadow); }
+      .panel-steel { fill: #FFFFFF; stroke: #52657A; stroke-width: 1.6; rx: 9; filter: url(#cardShadow); }
+      .header-text { font: 700 18px "Source Han Serif SC", "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", "SimHei", Arial, sans-serif; fill: #FFFFFF; }
+      .section-title { font: 700 20px "Source Han Serif SC", "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", "SimHei", Arial, sans-serif; fill: #0B4AA2; }
+      .section-title-white { font: 700 20px "Source Han Serif SC", "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", "SimHei", Arial, sans-serif; fill: #FFFFFF; }
+      .card { fill: #FBFDFF; stroke: #C8D5E3; stroke-width: 1.2; rx: 7; }
+      .subcard-blue { fill: #EAF4FF; stroke: #80B7F0; stroke-width: 1.2; rx: 6; }
+      .subcard-teal { fill: #E8F8F5; stroke: #7BCDC4; stroke-width: 1.2; rx: 6; }
+      .subcard-green { fill: #F0FDF4; stroke: #86CFA2; stroke-width: 1.2; rx: 6; }
+      .node-text { font: 600 15px "Source Han Serif SC", "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", "SimHei", Arial, sans-serif; fill: #172033; }
+      .small { font: 400 13px "Source Han Serif SC", "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", "SimHei", Arial, sans-serif; fill: #3E4C59; }
+      .tiny { font: 400 12px "Source Han Serif SC", "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", "SimHei", Arial, sans-serif; fill: #4C5D70; }
+      .mono { font: 600 13px "JetBrains Mono", "SFMono-Regular", Consolas, monospace; fill: #172033; }
+      .bullet { font: 400 13px "Source Han Serif SC", "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", "SimHei", Arial, sans-serif; fill: #233143; }
+      .icon { font: 700 24px "Source Han Serif SC", "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", "SimHei", Arial, sans-serif; fill: #FFFFFF; }
+      .icon-dark { font: 700 23px "Source Han Serif SC", "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", "SimHei", Arial, sans-serif; fill: #0B4AA2; }
+      .arrow-main { stroke: #0B63D8; stroke-width: 2.4; fill: none; marker-end: url(#arrowBlue); }
+      .arrow-config { stroke: #00897B; stroke-width: 2; stroke-dasharray: 6 4; fill: none; marker-end: url(#arrowTeal); }
+      .arrow-artifact { stroke: #26364A; stroke-width: 2; stroke-dasharray: 6 4; fill: none; marker-end: url(#arrowDark); }
+      .arrow-soft { stroke: #0B63D8; stroke-width: 1.8; fill: none; marker-end: url(#arrowBlue); }
+    </style>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="1600" height="1000"/>
+  <text class="title" x="800" y="56" text-anchor="middle">Wan2.2 IT2V 5B 训练框架</text>
+  <text class="subtitle" x="800" y="90" text-anchor="middle">独立训练 · 内置 Wan2.2 源码 · Flow Matching · 单机/多机</text>
+  <text class="tagline" x="800" y="118" text-anchor="middle">配置驱动的数据管线、模型加载、分布式运行、训练循环和产物管理</text>
+
+  <!-- Left: YAML config -->
+  <g id="config-panel">
+    <rect class="panel" x="45" y="145" width="350" height="265"/>
+    <rect x="45" y="145" width="350" height="45" rx="9" fill="url(#blueHeader)"/>
+    <text class="icon" x="74" y="175">▣</text>
+    <text class="header-text" x="125" y="174">实验配置 (YAML)</text>
+    <rect class="card" x="66" y="205" width="306" height="44"/>
+    <text class="mono" x="90" y="232">configs/wan22_it2v_5b.yaml</text>
+    <text class="bullet" x="72" y="270">• model：checkpoint_dir / dtype / trainable_modules</text>
+    <text class="bullet" x="72" y="297">• data：metadata_paths / bucket_policy / resolution</text>
+    <text class="bullet" x="72" y="324">• training：optimizer / scheduler / checkpoint</text>
+    <text class="bullet" x="72" y="351">• distributed：torchrun / FSDP / NCCL</text>
+    <text class="bullet" x="72" y="378">• validation：当前关闭，保留扩展入口</text>
+  </g>
+
+  <!-- Center top: scripts -->
+  <g id="scripts-panel">
+    <rect class="panel" x="445" y="150" width="710" height="235"/>
+    <rect x="445" y="150" width="710" height="45" rx="9" fill="url(#blueHeader)"/>
+    <text class="icon" x="476" y="180">▹</text>
+    <text class="header-text" x="680" y="179" text-anchor="middle">启动入口 (Scripts)</text>
+    <rect class="card" x="470" y="215" width="150" height="135"/>
+    <text class="mono" x="545" y="239" text-anchor="middle">train_single_node.sh</text>
+    <text class="node-text" x="545" y="273" text-anchor="middle">单机训练</text>
+    <text class="small" x="545" y="305" text-anchor="middle">1 node torchrun</text>
+    <text class="small" x="545" y="327" text-anchor="middle">默认完整配置</text>
+    <rect class="card" x="640" y="215" width="150" height="135"/>
+    <text class="mono" x="715" y="239" text-anchor="middle">train_multinode.sh</text>
+    <text class="node-text" x="715" y="273" text-anchor="middle">多机训练</text>
+    <text class="small" x="715" y="305" text-anchor="middle">nnodes / rank</text>
+    <text class="small" x="715" y="327" text-anchor="middle">NCCL 网络参数</text>
+    <rect class="card" x="810" y="215" width="150" height="135"/>
+    <text class="mono" x="885" y="239" text-anchor="middle">train_smoke...</text>
+    <text class="node-text" x="885" y="273" text-anchor="middle">训练冒烟</text>
+    <text class="small" x="885" y="305" text-anchor="middle">1 real step</text>
+    <text class="small" x="885" y="327" text-anchor="middle">不写 5B checkpoint</text>
+    <rect class="card" x="980" y="215" width="150" height="135"/>
+    <text class="mono" x="1055" y="239" text-anchor="middle">infer_smoke...</text>
+    <text class="node-text" x="1055" y="273" text-anchor="middle">推理冒烟</text>
+    <text class="small" x="1055" y="305" text-anchor="middle">ref_01 + prompt</text>
+    <text class="small" x="1055" y="327" text-anchor="middle">manifest.jsonl</text>
+  </g>
+
+  <!-- Right top: runtime -->
+  <g id="runtime-panel">
+    <rect class="panel-teal" x="1220" y="145" width="330" height="265"/>
+    <rect x="1220" y="145" width="330" height="45" rx="9" fill="url(#tealHeader)"/>
+    <text class="icon" x="1250" y="177">⚙</text>
+    <text class="header-text" x="1385" y="174" text-anchor="middle">运行时配置</text>
+    <rect class="card" x="1242" y="205" width="286" height="44"/>
+    <text class="mono" x="1265" y="232">env + torchrun args</text>
+    <text class="bullet" x="1248" y="270">• CUDA_VISIBLE_DEVICES / MASTER_PORT</text>
+    <text class="bullet" x="1248" y="297">• PYTHONPATH=src</text>
+    <text class="bullet" x="1248" y="324">• NCCL_IB_* / TORCH_NCCL_*</text>
+    <text class="bullet" x="1248" y="351">• --set overrides for smoke tests</text>
+    <text class="bullet" x="1248" y="378">• FSDP only when world_size &gt; 1</text>
+  </g>
+
+  <!-- Left middle: inputs -->
+  <g id="inputs-panel">
+    <rect class="panel" x="45" y="460" width="350" height="300"/>
+    <rect x="45" y="460" width="350" height="45" rx="9" fill="url(#blueHeader)"/>
+    <text class="icon" x="77" y="492">◉</text>
+    <text class="header-text" x="138" y="489">数据与模型资源</text>
+    <rect class="card" x="66" y="525" width="306" height="54"/>
+    <text class="node-text" x="92" y="550">metadata JSONL</text>
+    <text class="tiny" x="92" y="570">video / prompt_emb / n_frames / width / height</text>
+    <rect class="card" x="66" y="590" width="306" height="54"/>
+    <text class="node-text" x="92" y="615">视频与文本条件</text>
+    <text class="tiny" x="92" y="635">videos_fps24/*.mp4 + ovi_general_prompt_emb/*.safetensors</text>
+    <rect class="card" x="66" y="655" width="306" height="40"/>
+    <text class="node-text" x="92" y="681">Wan2.2-TI2V-5B checkpoint</text>
+    <rect class="card" x="66" y="705" width="306" height="40"/>
+    <text class="node-text" x="92" y="731">src/wan/ 内置 Wan2.2 源码</text>
+  </g>
+
+  <!-- Main experiment -->
+  <g id="experiment-panel">
+    <rect class="panel" x="430" y="425" width="770" height="355"/>
+    <text class="section-title" x="815" y="458" text-anchor="middle">Experiment（训练编排）</text>
+
+    <rect class="panel-teal" x="455" y="485" width="190" height="245"/>
+    <rect x="455" y="485" width="190" height="38" rx="8" fill="url(#tealHeader)"/>
+    <text class="section-title-white" x="550" y="511" text-anchor="middle">数据管线</text>
+    <rect class="subcard-teal" x="480" y="545" width="140" height="40"/>
+    <text class="node-text" x="550" y="570" text-anchor="middle">WanIT2VDataset</text>
+    <rect class="subcard-teal" x="480" y="600" width="140" height="40"/>
+    <text class="node-text" x="550" y="625" text-anchor="middle">BucketSampler</text>
+    <rect class="subcard-teal" x="480" y="655" width="140" height="40"/>
+    <text class="node-text" x="550" y="680" text-anchor="middle">collate_it2v</text>
+    <path class="arrow-soft" d="M550 585 L550 600"/>
+    <path class="arrow-soft" d="M550 640 L550 655"/>
+
+    <rect class="panel" x="675" y="485" width="250" height="245"/>
+    <rect x="675" y="485" width="250" height="38" rx="8" fill="url(#blueHeader)"/>
+    <text class="section-title-white" x="800" y="511" text-anchor="middle">模型与条件</text>
+    <rect class="subcard-blue" x="700" y="545" width="200" height="40"/>
+    <text class="node-text" x="800" y="570" text-anchor="middle">load_wan_components</text>
+    <rect class="subcard-blue" x="700" y="600" width="200" height="54"/>
+    <text class="node-text" x="800" y="624" text-anchor="middle">WanModel</text>
+    <text class="tiny" x="800" y="643" text-anchor="middle">trainable_modules 选择训练参数</text>
+    <rect class="subcard-blue" x="700" y="668" width="92" height="38"/>
+    <text class="small" x="746" y="692" text-anchor="middle">Wan2_2_VAE</text>
+    <rect class="subcard-blue" x="808" y="668" width="92" height="38"/>
+    <text class="small" x="854" y="692" text-anchor="middle">T5 可选</text>
+    <path class="arrow-soft" d="M800 585 L800 600"/>
+
+    <rect class="panel" x="955" y="485" width="220" height="245"/>
+    <rect x="955" y="485" width="220" height="38" rx="8" fill="url(#blueHeader)"/>
+    <text class="section-title-white" x="1065" y="511" text-anchor="middle">训练循环</text>
+    <rect class="subcard-blue" x="982" y="540" width="166" height="34"/>
+    <text class="node-text" x="1065" y="562" text-anchor="middle">VAE encode</text>
+    <rect class="subcard-blue" x="982" y="584" width="166" height="34"/>
+    <text class="node-text" x="1065" y="606" text-anchor="middle">FlowMatch noise</text>
+    <rect class="subcard-blue" x="982" y="628" width="166" height="34"/>
+    <text class="node-text" x="1065" y="650" text-anchor="middle">Forward</text>
+    <rect class="subcard-blue" x="982" y="672" width="166" height="34"/>
+    <text class="node-text" x="1065" y="694" text-anchor="middle">Loss + Backward</text>
+    <text class="tiny" x="1065" y="724" text-anchor="middle">首个 latent frame 不参与 loss</text>
+    <path class="arrow-soft" d="M1065 574 L1065 584"/>
+    <path class="arrow-soft" d="M1065 618 L1065 628"/>
+    <path class="arrow-soft" d="M1065 662 L1065 672"/>
+
+    <path class="arrow-main" d="M645 608 L675 608"/>
+    <path class="arrow-main" d="M925 608 L955 608"/>
+    <path class="arrow-config" d="M1125 720 C930 765 650 765 555 710"/>
+  </g>
+
+  <!-- Right middle: outputs -->
+  <g id="outputs-panel">
+    <rect class="panel-teal" x="1245" y="455" width="305" height="285"/>
+    <rect x="1245" y="455" width="305" height="45" rx="9" fill="url(#tealHeader)"/>
+    <text class="icon" x="1275" y="487">▰</text>
+    <text class="header-text" x="1398" y="484" text-anchor="middle">输出与产物</text>
+    <rect class="card" x="1268" y="520" width="258" height="48"/>
+    <text class="node-text" x="1292" y="544">checkpoints/</text>
+    <text class="tiny" x="1292" y="562">模型权重 + optimizer + config snapshot</text>
+    <rect class="card" x="1268" y="580" width="258" height="40"/>
+    <text class="node-text" x="1292" y="605">tensorboard/events</text>
+    <rect class="card" x="1268" y="632" width="258" height="40"/>
+    <text class="node-text" x="1292" y="657">/tmp/wan22_it2v_train_smoke</text>
+    <rect class="card" x="1268" y="684" width="258" height="40"/>
+    <text class="node-text" x="1292" y="709">推理 smoke manifest / mp4</text>
+  </g>
+
+  <g id="monitor-panel">
+    <rect class="panel-teal" x="1245" y="770" width="305" height="115"/>
+    <rect x="1245" y="770" width="305" height="38" rx="9" fill="url(#tealHeader)"/>
+    <text class="header-text" x="1398" y="795" text-anchor="middle">监控与验证</text>
+    <text class="bullet" x="1270" y="833">• TensorBoard loss / lr</text>
+    <text class="bullet" x="1270" y="858">• pytest + compileall + smoke step</text>
+  </g>
+
+  <!-- Infrastructure -->
+  <g id="infra-panel">
+    <rect class="panel-steel" x="140" y="850" width="1050" height="115"/>
+    <rect x="140" y="850" width="1050" height="34" rx="9" fill="url(#steelHeader)"/>
+    <text class="header-text" x="665" y="873" text-anchor="middle">基础设施</text>
+    <rect class="card" x="165" y="900" width="230" height="45"/>
+    <text class="icon-dark" x="194" y="930">▣</text>
+    <text class="node-text" x="235" y="919">计算资源</text>
+    <text class="small" x="235" y="939">GPU / 多 GPU / 多机</text>
+    <rect class="card" x="430" y="900" width="230" height="45"/>
+    <text class="icon-dark" x="459" y="930">⇄</text>
+    <text class="node-text" x="500" y="919">通信后端</text>
+    <text class="small" x="500" y="939">NCCL / FSDP / torchrun</text>
+    <rect class="card" x="695" y="900" width="230" height="45"/>
+    <text class="icon-dark" x="724" y="930">◯</text>
+    <text class="node-text" x="765" y="919">存储</text>
+    <text class="small" x="765" y="939">NAS / 本地磁盘 / /tmp</text>
+    <rect class="card" x="960" y="900" width="205" height="45"/>
+    <text class="icon-dark" x="989" y="930">◇</text>
+    <text class="node-text" x="1030" y="919">环境</text>
+    <text class="small" x="1030" y="939">Python / PyTorch / CUDA</text>
+  </g>
+
+  <!-- Legend -->
+  <g id="legend">
+    <rect class="panel-steel" x="1260" y="902" width="250" height="78"/>
+    <text class="node-text" x="1282" y="928">图例</text>
+    <path class="arrow-main" d="M1340 927 L1410 927"/>
+    <text class="tiny" x="1420" y="931">主流程</text>
+    <path class="arrow-config" d="M1340 949 L1410 949"/>
+    <text class="tiny" x="1420" y="953">配置/运行依赖</text>
+    <path class="arrow-artifact" d="M1340 971 L1410 971"/>
+    <text class="tiny" x="1420" y="975">产物/日志输出</text>
+  </g>
+
+  <!-- Cross-panel arrows -->
+  <path class="arrow-main" d="M395 278 L445 278"/>
+  <path class="arrow-config" d="M1220 278 L1155 278"/>
+  <path class="arrow-main" d="M800 385 L800 425"/>
+  <path class="arrow-main" d="M395 610 L430 610"/>
+  <path class="arrow-artifact" d="M1200 610 L1245 610"/>
+  <path class="arrow-artifact" d="M1200 690 C1220 725 1232 785 1245 828"/>
+  <path class="arrow-config" d="M665 850 L665 780"/>
+</svg>

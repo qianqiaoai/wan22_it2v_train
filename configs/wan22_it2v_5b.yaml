@@ -1,0 +1,104 @@
+# Wan2.2 TI2V/IT2V 5B 最小训练配置；只保存训练超参和权重路径，不再保存外部源码路径。
+
+debug: false  # 是否启动 debugpy 远程调试；true 时 local_rank=0 会监听 debug_host:debug_port 并等待 VS Code attach。
+debug_host: localhost  # debugpy 监听地址；本机 VS Code attach 通常使用 localhost。
+debug_port: 10638  # debugpy 监听端口；需要和 .vscode/launch.json 里的 attach 端口一致。
+
+model:  # 模型加载与可训练参数设置。
+  checkpoint_dir: /mnt/data/nlp/user/qiaoqian/models/Wan2.2-TI2V-5B  # Wan2.2 TI2V 5B 权重目录，包含 DiT、VAE、T5 权重文件。
+  model_type: ti2v  # WanModel 的模型类型标记；ti2v 支持文本到视频和图像条件视频路径。
+  dtype: bf16  # 模型训练使用的数据类型；bf16 适合 A100/H100 等支持 bfloat16 的 GPU。
+  gradient_checkpointing: true  # 是否开启梯度检查点；开启后省显存但训练会更慢。
+  init_on_cpu: true  # 保留的初始化选项；当前加载器会直接把模型移动到训练 device。
+  trainable_modules:  # 控制哪些 WanModel 参数参与训练；VAE 和 T5 始终冻结，不受这里控制。
+    - "."  # "." 表示全量微调；也可填参数名子串，例如 "blocks.0" 或 "head" 做部分训练。
+  vae_checkpoint: Wan2.2_VAE.pth  # VAE 权重文件名；相对路径会拼到 checkpoint_dir 下。
+  t5_checkpoint: models_t5_umt5-xxl-enc-bf16.pth  # T5 文本编码器权重文件名；仅在线编码文本时加载。
+  t5_tokenizer: google/umt5-xxl  # T5 tokenizer 名称或路径；若 checkpoint_dir 下存在同名目录会优先用本地目录。
+
+data:  # 数据集、视频读取、metadata 字段映射和 bucket 设置。
+  metadata_paths:  # 训练 metadata 文件列表；支持 JSONL 或 JSON list。
+    - /mnt/data/nlp/user/qiaoqian/dataset/uni/metadata_wan_fps24_v3.jsonl  # 当前 uniTIAV metadata，包含 video、prompt embedding、帧数和宽高信息。
+  video_root: ""  # 视频相对路径的根目录；为空时直接使用 metadata 里的路径。
+  height: 704  # 训练视频裁剪/缩放后的目标高度。
+  width: 1280  # 训练视频裁剪/缩放后的目标宽度。
+  max_num_frames: 500  # 每个样本最多读取的视频帧数；实际会再对齐到 VAE 的 4n+1 帧格式。
+  frame_stride: 1  # 视频抽帧步长；1 表示逐帧读取。
+  sample_fps: 24  # 数据集目标帧率记录；当前训练 loader 主要用于配置对齐和文档说明。
+  text_len: 512  # prompt embedding 或 T5 输出的最大 token 长度。
+  dataloader_num_workers: 1  # DataLoader worker 数量；大于 0 时开启子进程加载数据。
+  pin_memory: false  # 是否启用 DataLoader pin_memory；GPU 训练可按机器情况打开。
+  debug_no_media: false  # 是否跳过真实视频和 embedding 读取，改用零张量做快速数据管线调试。
+  metadata_keys:  # metadata 字段别名映射；允许不同数据格式用不同字段名。
+    video: ["video", "file_path", "path"]  # 视频路径字段的候选名。
+    text: ["text", "prompt", "caption"]  # prompt 文本字段的候选名。
+    prompt_emb: ["prompt_emb", "text_emb", "ovi_general_prompt_emb"]  # prompt embedding 路径字段的候选名。
+    image: ["image", "ref_image", "start_image"]  # 参考图像路径字段的候选名；为空时默认使用视频第一帧。
+    n_frames: ["n_frames", "num_frames", "frames"]  # 视频帧数字段的候选名。
+    width: ["width", "video_width"]  # 原始视频宽度字段的候选名。
+    height: ["height", "video_height"]  # 原始视频高度字段的候选名。
+  bucket_policy:  # bucket 采样策略；用于把相近长度/形状的样本放在同一批里。
+    type: frame_resolution  # bucket 类型；frame_resolution 按 VAE 对齐帧数、宽高比和面积分组。
+    round_to: 1  # 帧数 bucket 的取整粒度；1 表示不额外取整。
+    temporal_stride: 4  # VAE 时间压缩步长；Wan2.2 VAE 要求视频长度按 4n+1 对齐。
+    align_frames_to_vae: true  # 是否把样本帧数裁到 VAE 兼容的 4n+1。
+    aspect_ratio_precision: 2  # 宽高比 bucket 的小数精度；2 表示保留两位尺度。
+    area_bucket: 262144  # 面积 bucket 粒度；按 width*height/area_bucket 分组。
+    sync_across_ranks: true  # 多卡时是否让各 rank 同步选择 bucket，减少不同步导致的形状差异。
+    drop_small: false  # 是否丢弃样本数小于 batch_size 的 bucket；false 时小 bucket 会有放回采样。
+
+text:  # 文本条件来源设置。
+  condition_source: embedding  # 文本条件来源；embedding 表示必须从 metadata 读取 prompt embedding，不加载 T5。
+  empty_prompt_ratio: 0.0  # 空 prompt 概率；当前 trainer 还未使用该项，保留给后续 classifier-free/dropout 扩展。
+
+scheduler:  # Flow matching 噪声调度和 loss 权重设置。
+  num_train_timesteps: 1000  # 训练噪声时间步数量。
+  shift: 5.0  # Flow matching sigma shift；对齐 Wan2.2 TI2V 5B 默认推理/训练设置。
+  sigma_min: 0.0  # 最小 sigma；0 表示末端完全去噪。
+  extra_one_step: true  # 构造 sigma 序列时是否多建一步再截断，对齐现有 Wan 调度写法。
+  loss_weight: bsmntw  # 时间步 loss 权重策略；bsmntw 是当前实现支持的加权方式。
+
+training:  # 训练循环、优化器、保存和恢复设置。
+  mode: i2v  # 训练模式；i2v/it2v 会把首个 latent frame 作为干净视觉条件。
+  output_dir: /mnt/data/nlp/user/qiaoqian/newproject/wan22_it2v_train/logs/debug  # checkpoint、tensorboard 日志输出目录。
+  seed: 42  # 随机种子；控制采样、初始化和 DataLoader bucket 随机性。
+  batch_size: 1  # 单个 rank 上的 batch size。
+  max_epochs: 10  # 最大训练 epoch 数；当 max_steps 大于 0 时会提前按 step 停止。
+  max_steps: 0  # 最大 optimizer step 数；0 表示不按 step 限制，只按 epoch 训练。
+  accumulate_grad_batches: 1  # 梯度累积步数；大于 1 时多个 batch 后更新一次参数。
+  learning_rate: 1.0e-4  # AdamW 基础学习率。
+  weight_decay: 3.0e-2  # AdamW 权重衰减。
+  adam_beta1: 0.9  # AdamW beta1。
+  adam_beta2: 0.999  # AdamW beta2。
+  adam_epsilon: 1.0e-8  # AdamW epsilon，防止数值除零。
+  warmup_steps: 100  # 学习率 warmup step 数；从 0 线性升到 learning_rate。
+  max_grad_norm: 1.0  # 梯度裁剪阈值；小于等于 0 时不裁剪。
+  save_steps: 24  # 每隔多少 optimizer step 保存一次 checkpoint；0 表示不按 step 保存。
+  save_final: true  # 达到 max_steps 提前退出时是否保存最终 checkpoint。
+  save_epoch_end: true  # 每个 epoch 结束时是否保存 checkpoint。
+  log_steps: 10  # 每隔多少 optimizer step 打印日志并写 tensorboard。
+  resume_checkpoint: ""  # 恢复训练的 checkpoint 路径；为空表示从 pretrained 权重开始。
+  load_model_only: false  # 恢复 checkpoint 时是否只加载模型权重，不恢复 optimizer/lr/global_step。
+
+swanlab:  # SwanLab 可视化训练配置；只在主进程 rank 0 记录，避免多卡重复写同一组指标。
+  enabled: false  # 是否启用 SwanLab；默认关闭，避免未安装、未登录或无网络时影响训练。
+  project: wan22-it2v-train  # SwanLab 项目名；开启后实验会归到这个 project 下。
+  experiment_name: ""  # SwanLab 实验名；为空时由 SwanLab 自动生成。
+  workspace: ""  # SwanLab 工作空间；为空时使用当前登录账号的默认空间。
+  id: ""  # SwanLab 实验 ID；只有需要把指标续写到已有实验时填写。
+  resume: ""  # SwanLab 续写模式；可填 allow、must、never 或 true/false，空值表示使用默认行为。
+  mode: cloud  # 运行模式；可选 cloud、local、offline、disabled。
+  logdir: ""  # SwanLab 本地日志目录；为空时使用 training.output_dir/swanlab。
+  description: "Wan2.2 IT2V 5B training"  # SwanLab 实验描述；用于区分训练任务。
+  tags: ["wan2.2", "it2v", "5b"]  # SwanLab 实验标签；用于在网页中筛选实验。
+  log_config: true  # 是否把完整训练配置写入 SwanLab config，方便回看超参。
+  print_to_console: false  # 是否让 swanlab.log 同时把指标打印到终端；通常保持 false。
+
+distributed:  # 分布式训练和 FSDP 设置。
+  backend: nccl  # torch.distributed 后端；GPU 多卡训练通常使用 nccl。
+  fsdp: true  # world_size > 1 时是否启用 FSDP 分片训练。
+  fsdp_sharding_strategy: full_shard  # FSDP 分片策略；full_shard 会分片参数、梯度和 optimizer state。
+  sync_module_states: true  # FSDP 初始化时是否同步各 rank 模型参数。
+
+validation:  # 验证/采样设置。
+  enabled: false  # 是否启用训练中的验证；当前 trainer 还未实现验证循环，保持 false。
