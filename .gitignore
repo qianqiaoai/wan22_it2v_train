@@ -33,3 +33,4 @@ events.out.tfevents.*
 *.mp4
 *.avi
 *.mov
+*.jsonl
