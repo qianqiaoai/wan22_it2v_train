@@ -95,19 +95,32 @@ def add_noise_to_latents(
     device: torch.device,
     dtype: torch.dtype,
     first_frame_is_clean: bool,
+    condition_latents: list[torch.Tensor] | None = None,
 ) -> tuple[list[torch.Tensor], list[torch.Tensor], torch.Tensor]:
     # Flow matching predicts velocity (noise - clean latent). For I2V/IT2V the
-    # first latent frame remains clean and serves as visual conditioning.
+    # first latent frame remains clean and serves as visual conditioning. When
+    # condition_latents is provided, that first frame comes from ref_img instead
+    # of the target video's first frame, matching WanTI2V.i2v inference.
+    # Each TI2V 5B latent is [48, F_latent, H/16, W/16]. For a 5-frame
+    # 704x1280 video, Wan2.2 VAE produces [48, 2, 44, 80].
     batch_size = len(latents)
+    # timesteps: [B], one sampled diffusion timestep per sample.
     timesteps = scheduler.sample_timesteps(batch_size, device=device)
+    # noise/noisy/targets keep the same list structure and tensor shape as latents.
     noise = [torch.randn_like(latent, device=device, dtype=dtype) for latent in latents]
     noisy = []
     targets = []
-    for latent, eps, timestep in zip(latents, noise, timesteps):
+    if condition_latents is None:
+        condition_latents = latents
+    if len(condition_latents) != len(latents):
+        raise ValueError("condition_latents must have the same batch size as latents")
+
+    for latent, condition_latent, eps, timestep in zip(latents, condition_latents, noise, timesteps):
         latent = latent.to(device=device, dtype=dtype)
         noisy_latent = scheduler.add_noise(latent, eps, timestep.unsqueeze(0)).to(device=device, dtype=dtype)
         if first_frame_is_clean:
-            noisy_latent[:, :1] = latent[:, :1]
+            condition_latent = condition_latent.to(device=device, dtype=dtype)
+            noisy_latent[:, :1] = condition_latent[:, :1]
         noisy.append(noisy_latent)
         targets.append(scheduler.training_target(latent, eps, timestep.unsqueeze(0)))
     return noisy, targets, timesteps

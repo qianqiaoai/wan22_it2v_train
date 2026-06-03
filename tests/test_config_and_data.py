@@ -97,3 +97,25 @@ def test_i2v_velocity_loss_masks_clean_first_latent_frame():
 
     assert i2v_loss.item() == 4.0
     assert t2v_loss.item() == 52.0
+
+
+def test_i2v_noise_uses_ref_latent_as_first_frame_condition():
+    import torch
+
+    from wan_it2v_train.flow_match import FlowMatchScheduler, add_noise_to_latents
+
+    torch.manual_seed(0)
+    scheduler = FlowMatchScheduler(num_inference_steps=4, num_train_timesteps=4)
+    target_latent = torch.zeros(2, 2, 1, 1)
+    ref_latent = torch.full((2, 1, 1, 1), 7.0)
+
+    noisy, _, _ = add_noise_to_latents(
+        latents=[target_latent],
+        scheduler=scheduler,
+        device=torch.device("cpu"),
+        dtype=torch.float32,
+        first_frame_is_clean=True,
+        condition_latents=[ref_latent],
+    )
+
+    assert torch.equal(noisy[0][:, :1], ref_latent)

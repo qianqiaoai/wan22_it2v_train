@@ -17,7 +17,6 @@ BucketKey = int | tuple[int, ...]  # frame bucket 用 int；frame_resolution buc
 
 def load_metadata(paths: list[str]) -> list[dict[str, Any]]:
     """读取 JSONL/JSON metadata，并把其中的相对路径解析为绝对路径。
-
     这里选择一次性读入全部 metadata，因为 bucket 构建需要先知道每个样本
     的帧数、宽高等信息；真正的视频解码仍然延迟到 __getitem__。
     """
@@ -291,6 +290,8 @@ class WanIT2VDataset(Dataset):
         # 先在单样本阶段裁到 4n+1；batch collate 时还会再按 batch 内最短帧数裁一次。
         usable_len = vae_aligned_frames(len(indices), 4)
         indices = indices[:usable_len]
+        # decord 输出 [T, H_raw, W_raw, 3]，随后转成 torchvision 常用的
+        # [T, 3, H_raw, W_raw] 以做 crop/resize/normalize。
         frames_np = reader.get_batch(indices).asnumpy()
         frames = torch.from_numpy(frames_np).permute(0, 3, 1, 2).contiguous().float() / 255.0
         frames = self._resize_video(frames, TF.InterpolationMode.BICUBIC)
@@ -313,6 +314,7 @@ class WanIT2VDataset(Dataset):
         left = max(0, (w - crop_w) // 2)
         top = max(0, (h - crop_h) // 2)
         frames = TF.crop(frames, top, left, crop_h, crop_w)
+        # 输入保持 [T, 3, H_crop, W_crop]；输出为 [T, 3, data.height, data.width]。
         frames = TF.resize(frames, [self.height, self.width], interpolation=interpolation, antialias=True)
         return TF.normalize(frames, mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5])
 
@@ -444,6 +446,8 @@ def collate_it2v(batch: list[dict[str, Any]]) -> dict[str, Any]:
     """
     min_frames = vae_aligned_frames(min(item["video"].shape[1] for item in batch), 4)
     # batch 内帧数按最短样本裁齐，避免同一 batch 内 VAE 时间位置不一致。
+    # video: list[[3, T_video, H, W]]，ref_img: list[[3, H, W]]。
+    # prompt_emb: list[[text_len, 4096]] 或 None。
     out: dict[str, Any] = {
         "video": [item["video"][:, :min_frames].contiguous() for item in batch],
         "ref_img": [item["ref_img"].contiguous() for item in batch],

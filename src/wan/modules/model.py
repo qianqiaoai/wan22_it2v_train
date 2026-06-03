@@ -1,5 +1,4 @@
 # Copyright 2024-2025 The Alibaba Wan Team Authors. All rights reserved.
-from contextlib import nullcontext
 import math
 
 import torch
@@ -8,11 +7,6 @@ from diffusers.configuration_utils import ConfigMixin, register_to_config
 from diffusers.models.modeling_utils import ModelMixin
 
 from .attention import flash_attention
-
-USE_TE = True
-if USE_TE:
-    import transformer_engine.pytorch as te
-    print("Using transformer_engine")
 
 __all__ = ['WanModel']
 
@@ -30,7 +24,7 @@ def sinusoidal_embedding_1d(dim, position):
     return x
 
 
-# @amp.autocast(enabled=False)
+@torch.amp.autocast('cuda', enabled=False)
 def rope_params(max_seq_len, dim, theta=10000):
     assert dim % 2 == 0
     freqs = torch.outer(
@@ -41,7 +35,7 @@ def rope_params(max_seq_len, dim, theta=10000):
     return freqs
 
 
-# @amp.autocast(enabled=False)
+@torch.amp.autocast('cuda', enabled=False)
 def rope_apply(x, grid_sizes, freqs):
     n, c = x.size(2), x.size(3) // 2
 
@@ -61,7 +55,7 @@ def rope_apply(x, grid_sizes, freqs):
             freqs[1][:h].view(1, h, 1, -1).expand(f, h, w, -1),
             freqs[2][:w].view(1, 1, w, -1).expand(f, h, w, -1)
         ],
-            dim=-1).reshape(seq_len, 1, -1)
+                            dim=-1).reshape(seq_len, 1, -1)
 
         # apply rotary embedding
         x_i = torch.view_as_real(x_i * freqs_i).flatten(2)
@@ -69,7 +63,7 @@ def rope_apply(x, grid_sizes, freqs):
 
         # append to collection
         output.append(x_i)
-    return torch.stack(output).type_as(x)
+    return torch.stack(output).float()
 
 
 class WanRMSNorm(nn.Module):
@@ -101,54 +95,7 @@ class WanLayerNorm(nn.LayerNorm):
         Args:
             x(Tensor): Shape [B, L, C]
         """
-        return super().forward(x).type_as(x)
-
-
-def patch_te_extra_state(model):
-    """精准拦截 TE 模块，保留正常 weight/bias，仅屏蔽 _extra_state"""
-    for m in model.modules():
-        if isinstance(m, (te.Linear, te.RMSNorm, te.LayerNormLinear, te.DotProductAttention)):        
-            # 1. 拦截 state_dict 的生成 (解决 Diffusers from_pretrained 的 missing_keys 报错)
-            original_save = m._save_to_state_dict
-            # 使用默认参数捕获当前循环中的 original_save，避免闭包陷阱
-            def custom_save(destination, prefix, keep_vars, orig_save=original_save):
-                # 先执行原版逻辑，把 weight 和 bias 存进去，同时也会存入 _extra_state
-                orig_save(destination, prefix, keep_vars)
-                # 精准删掉 _extra_state
-                extra_state_key = prefix + '_extra_state'
-                if extra_state_key in destination:
-                    del destination[extra_state_key]
-            m._save_to_state_dict = custom_save
-            # 2. 拦截 load_state_dict 的检查 (解决 PyTorch 底层 strict=True 的报错)
-            original_load = m._load_from_state_dict
-            def custom_load(state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs, orig_load=original_load):
-                # 先执行原版加载逻辑，正常载入 weight 和 bias
-                orig_load(state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs)
-                # 由于我们去掉了 _extra_state，底层机制会认为 "缺失" 了这个键，将其加入了 missing_keys # 我们需要将其从 missing_keys 列表中剔除，假装无事发生
-                extra_state_key = prefix + '_extra_state'
-                if extra_state_key in missing_keys:
-                    missing_keys.remove(extra_state_key)
-            m._load_from_state_dict = custom_load
-
-
-def te_linear_padded(linear, x, multiple=16):
-    if not USE_TE or not isinstance(linear, te.Linear) or x.size(1) % multiple == 0:
-        return linear(x)
-
-    seq_len = x.size(1)
-    pad_len = multiple - seq_len % multiple
-    padded = torch.nn.functional.pad(x, (0, 0, 0, pad_len))
-    return linear(padded)[:, :seq_len]
-
-
-def te_mlp_padded(mlp, x, multiple=16):
-    if not USE_TE or x.size(1) % multiple == 0:
-        return mlp(x)
-
-    seq_len = x.size(1)
-    pad_len = multiple - seq_len % multiple
-    padded = torch.nn.functional.pad(x, (0, 0, 0, pad_len))
-    return mlp(padded)[:, :seq_len]
+        return super().forward(x.float()).type_as(x)
 
 
 class WanSelfAttention(nn.Module):
@@ -168,35 +115,13 @@ class WanSelfAttention(nn.Module):
         self.qk_norm = qk_norm
         self.eps = eps
 
-        if USE_TE:
-            self.q = te.Linear(dim, dim, bias=True)
-            self.k = te.Linear(dim, dim, bias=True)
-            self.v = te.Linear(dim, dim, bias=True)
-            self.o = te.Linear(dim, dim, bias=True)
-            self.norm_q = te.RMSNorm(dim, eps=eps) if qk_norm else nn.Identity()
-            self.norm_k = te.RMSNorm(dim, eps=eps) if qk_norm else nn.Identity()
-            self.te_dpa = te.DotProductAttention(
-                num_attention_heads=self.num_heads,
-                kv_channels=self.head_dim,
-                attention_dropout=0.0,
-                attn_mask_type="no_mask",
-                qkv_format="bshd",
-            )
-            # for module in [self.q, self.k, self.v, self.o, self.norm_q, self.norm_k, self.te_dpa]:
-            #     # 阻止该模块在 model.state_dict() 中生成 _extra_state，绕过 Diffusers 前置校验
-            #     module._save_to_state_dict = lambda *args, **kwargs: None
-            #     # 阻止 PyTorch 底层在 load_state_dict 时寻找该模块的 key
-            #     module._load_from_state_dict = lambda *args, **kwargs: None
-            patch_te_extra_state(self)
-        else:
-            # layers
-            self.q = nn.Linear(dim, dim)
-            self.k = nn.Linear(dim, dim)
-            self.v = nn.Linear(dim, dim)
-            self.o = nn.Linear(dim, dim)
-            self.norm_q = WanRMSNorm(dim, eps=eps) if qk_norm else nn.Identity()
-            self.norm_k = WanRMSNorm(dim, eps=eps) if qk_norm else nn.Identity()
-            
+        # layers
+        self.q = nn.Linear(dim, dim)
+        self.k = nn.Linear(dim, dim)
+        self.v = nn.Linear(dim, dim)
+        self.o = nn.Linear(dim, dim)
+        self.norm_q = WanRMSNorm(dim, eps=eps) if qk_norm else nn.Identity()
+        self.norm_k = WanRMSNorm(dim, eps=eps) if qk_norm else nn.Identity()
 
     def forward(self, x, seq_lens, grid_sizes, freqs):
         r"""
@@ -210,29 +135,19 @@ class WanSelfAttention(nn.Module):
 
         # query, key, value function
         def qkv_fn(x):
-            q = self.norm_q(te_linear_padded(self.q, x)).view(b, s, n, d)
-            k = self.norm_k(te_linear_padded(self.k, x)).view(b, s, n, d)
-            v = te_linear_padded(self.v, x).view(b, s, n, d)
+            q = self.norm_q(self.q(x)).view(b, s, n, d)
+            k = self.norm_k(self.k(x)).view(b, s, n, d)
+            v = self.v(x).view(b, s, n, d)
             return q, k, v
 
         q, k, v = qkv_fn(x)
 
-        if USE_TE:
-            x = self.te_dpa(
-                rope_apply(q, grid_sizes, freqs), rope_apply(k, grid_sizes, freqs), v,
-                qkv_format="bshd",
-                attn_mask_type="no_mask",
-                # core_attention_bias_type="post_scale_bias",
-                # core_attention_bias=self.attn_mask,
-            )
-        else:
-            x = flash_attention(
-                q=rope_apply(q, grid_sizes, freqs),
-                k=rope_apply(k, grid_sizes, freqs),
-                v=v,
-                k_lens=seq_lens,
-                window_size=self.window_size)
-            
+        x = flash_attention(
+            q=rope_apply(q, grid_sizes, freqs),
+            k=rope_apply(k, grid_sizes, freqs),
+            v=v,
+            k_lens=seq_lens,
+            window_size=self.window_size)
 
         # output
         x = x.flatten(2)
@@ -252,19 +167,16 @@ class WanCrossAttention(WanSelfAttention):
         b, n, d = x.size(0), self.num_heads, self.head_dim
 
         # compute query, key, value
-        q = self.norm_q(te_linear_padded(self.q, x)).view(b, -1, n, d)
-        k = self.norm_k(te_linear_padded(self.k, context)).view(b, -1, n, d)
-        v = te_linear_padded(self.v, context).view(b, -1, n, d)
+        q = self.norm_q(self.q(x)).view(b, -1, n, d)
+        k = self.norm_k(self.k(context)).view(b, -1, n, d)
+        v = self.v(context).view(b, -1, n, d)
 
         # compute attention
-        if USE_TE:
-            x = self.te_dpa(q, k, v, qkv_format="bshd", attn_mask_type="no_mask")
-        else:
-            x = flash_attention(q, k, v, k_lens=context_lens)
+        x = flash_attention(q, k, v, k_lens=context_lens)
 
         # output
         x = x.flatten(2)
-        x = te_linear_padded(self.o, x)
+        x = self.o(x)
         return x
 
 
@@ -297,15 +209,9 @@ class WanAttentionBlock(nn.Module):
         self.cross_attn = WanCrossAttention(dim, num_heads, (-1, -1), qk_norm,
                                             eps)
         self.norm2 = WanLayerNorm(dim, eps)
-        if USE_TE:
-            self.ffn = nn.Sequential(
-                te.Linear(dim, ffn_dim, bias=True), nn.GELU(approximate='tanh'),
-                te.Linear(ffn_dim, dim, bias=True))
-            patch_te_extra_state(self.ffn)
-        else:
-            self.ffn = nn.Sequential(
-                nn.Linear(dim, ffn_dim), nn.GELU(approximate='tanh'),
-                nn.Linear(ffn_dim, dim))
+        self.ffn = nn.Sequential(
+            nn.Linear(dim, ffn_dim), nn.GELU(approximate='tanh'),
+            nn.Linear(ffn_dim, dim))
 
         # modulation
         self.modulation = nn.Parameter(torch.randn(1, 6, dim) / dim**0.5)
@@ -328,17 +234,17 @@ class WanAttentionBlock(nn.Module):
             grid_sizes(Tensor): Shape [B, 3], the second dimension contains (F, H, W)
             freqs(Tensor): Rope freqs, shape [1024, C / num_heads / 2]
         """
-        assert e.dtype in (torch.float32, torch.float16, torch.bfloat16)
-        # with torch.amp.autocast('cuda', dtype=torch.float32):
-        e = (self.modulation.unsqueeze(0) + e).chunk(6, dim=2)
-        # assert e[0].dtype == torch.float32
+        assert e.dtype == torch.float32
+        with torch.amp.autocast('cuda', dtype=torch.float32):
+            e = (self.modulation.unsqueeze(0) + e).chunk(6, dim=2)
+        assert e[0].dtype == torch.float32
 
         # self-attention
         y = self.self_attn(
             self.norm1(x).float() * (1 + e[1].squeeze(2)) + e[0].squeeze(2),
             seq_lens, grid_sizes, freqs)
-        # with torch.amp.autocast('cuda', dtype=torch.float32):
-        x = x + y * e[2].squeeze(2)
+        with torch.amp.autocast('cuda', dtype=torch.float32):
+            x = x + y * e[2].squeeze(2)
 
         # cross-attention & ffn function
         def cross_attn_ffn(x, context, context_lens, e):
@@ -376,7 +282,7 @@ class Head(nn.Module):
             x(Tensor): Shape [B, L1, C]
             e(Tensor): Shape [B, L1, C]
         """
-        assert e.dtype in (torch.float32, torch.float16, torch.bfloat16)
+        assert e.dtype == torch.float32
         with torch.amp.autocast('cuda', dtype=torch.float32):
             e = (self.modulation.unsqueeze(0) + e.unsqueeze(2)).chunk(2, dim=2)
             x = (
@@ -497,21 +403,17 @@ class WanModel(ModelMixin, ConfigMixin):
             rope_params(1024, 2 * (d // 6)),
             rope_params(1024, 2 * (d // 6))
         ],
-            dim=1)
+                               dim=1)
 
         # initialize weights
         self.init_weights()
 
+        # Full activation checkpointing re-computes transformer blocks/head
+        # during backward to reduce activation memory at the cost of speed.
         self.gradient_checkpointing = False
 
     def _set_gradient_checkpointing(self, module, value=False):
         self.gradient_checkpointing = value
-
-    def _checkpoint_context_fn(self):
-        fp8_context = getattr(self, "fp8_context", None)
-        if fp8_context is None or not getattr(fp8_context, "enabled", False):
-            return nullcontext(), nullcontext()
-        return nullcontext(), fp8_context.context()
 
     def forward(
         self,
@@ -533,7 +435,7 @@ class WanModel(ModelMixin, ConfigMixin):
                 List of text embeddings each with shape [L, C]
             seq_len (`int`):
                 Maximum sequence length for positional encoding
-            y (List[Tensor], *optional*):
+            y (List[Tensor], *optional*):  y在2.2 5B的TI2V中没有使用
                 Conditional video inputs for image-to-video mode, same shape as x
 
         Returns:
@@ -550,14 +452,14 @@ class WanModel(ModelMixin, ConfigMixin):
         if y is not None:
             x = [torch.cat([u, v], dim=0) for u, v in zip(x, y)]
 
-        # embeddings
-        x = [self.patch_embedding(u.unsqueeze(0)) for u in x]
-        grid_sizes = torch.stack(
+        # embeddings  # 这里x是list，每个item是[48, F_latent, H/16, W/16]
+        x = [self.patch_embedding(u.unsqueeze(0)) for u in x]  # [48, F_latent, H/16, W/16] -> [48, F_latent, H/32, W/32] -> [1, 3072, F_latent, H/32, W/32]
+        grid_sizes = torch.stack(  # 保存每个样本 patch 后的 3D token grid：[F_patch, H_patch, W_patch]
             [torch.tensor(u.shape[2:], dtype=torch.long) for u in x])
-        x = [u.flatten(2).transpose(1, 2) for u in x]
+        x = [u.flatten(2).transpose(1, 2) for u in x]  # 把patch的F、H、W拉平
         seq_lens = torch.tensor([u.size(1) for u in x], dtype=torch.long)
         assert seq_lens.max() <= seq_len
-        x = torch.cat([
+        x = torch.cat([  # 把 batch 内样本 padding 到统一长度 seq_len，然后拼成一个 batch tensor
             torch.cat([u, u.new_zeros(1, seq_len - u.size(1), u.size(2))],
                       dim=1) for u in x
         ])
@@ -565,14 +467,14 @@ class WanModel(ModelMixin, ConfigMixin):
         # time embeddings
         if t.dim() == 1:
             t = t.expand(t.size(0), seq_len)
-        # with torch.amp.autocast('cuda', dtype=torch.float32):
-        bt = t.size(0)
-        t = t.flatten()
-        e = self.time_embedding(
-            sinusoidal_embedding_1d(self.freq_dim,
-                                    t).unflatten(0, (bt, seq_len)).float())
-        e0 = self.time_projection(e).unflatten(2, (6, self.dim))
-        # assert e.dtype == torch.float32 and e0.dtype == torch.float32
+        with torch.amp.autocast('cuda', dtype=torch.float32):
+            bt = t.size(0)
+            t = t.flatten()
+            e = self.time_embedding(
+                sinusoidal_embedding_1d(self.freq_dim,
+                                        t).unflatten(0, (bt, seq_len)).float())
+            e0 = self.time_projection(e).unflatten(2, (6, self.dim))
+            assert e.dtype == torch.float32 and e0.dtype == torch.float32
 
         # context
         context_lens = None
@@ -593,23 +495,33 @@ class WanModel(ModelMixin, ConfigMixin):
             context_lens=context_lens)
 
         def create_custom_forward(module):
-            def custom_forward(*inputs, **kwargs):
-                return module(*inputs, **kwargs)
+            def custom_forward(*inputs):
+                return module(*inputs)
             return custom_forward
 
+        ckpt_kwargs = {"use_reentrant": False}
         for block in self.blocks:
             if torch.is_grad_enabled() and self.gradient_checkpointing:
                 x = torch.utils.checkpoint.checkpoint(
                     create_custom_forward(block),
-                    x, **kwargs,
-                    context_fn=self._checkpoint_context_fn,
-                    use_reentrant=False,
+                    x,
+                    e0,
+                    seq_lens,
+                    grid_sizes,
+                    self.freqs,
+                    context,
+                    context_lens,
+                    **ckpt_kwargs,
                 )
             else:
                 x = block(x, **kwargs)
 
         # head
-        x = self.head(x, e)
+        if torch.is_grad_enabled() and self.gradient_checkpointing:
+            x = torch.utils.checkpoint.checkpoint(
+                create_custom_forward(self.head), x, e, **ckpt_kwargs)
+        else:
+            x = self.head(x, e)
 
         # unpatchify
         x = self.unpatchify(x, grid_sizes)

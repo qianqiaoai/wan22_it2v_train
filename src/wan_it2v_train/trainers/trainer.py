@@ -23,12 +23,14 @@ def velocity_loss_per_sample(
     target_tensor: torch.Tensor,
     first_frame_is_clean: bool,
 ) -> torch.Tensor:
+    # pred_tensor/target_tensor: [B, 48, F_latent, H/16, W/16].
     loss_terms = F.mse_loss(pred_tensor, target_tensor, reduction="none")
     if not first_frame_is_clean:
         return loss_terms.flatten(1).mean(dim=1)
 
     # The first latent frame is clean visual context in WanTI2V.i2v and is reset
     # after every sampling step, so it should not supervise denoising velocity.
+    # loss_mask: [B, 1, F_latent, 1, 1], broadcast to the full latent tensor.
     loss_mask = torch.ones(
         pred_tensor.shape[0],
         1,
@@ -232,33 +234,64 @@ class WanIT2VTrainer:
             # VAE and text conditioning are frozen. We prepare noisy latents and
             # flow-matching targets outside grad so the optimizer only tracks
             # WanModel parameters.
+            #
+            # batch["video"] keeps a Python list instead of [B, ...] tensor:
+            # each item is [3, T_video, H, W], e.g. [3, 5, 704, 1280].
             videos = [item.to(self.device, dtype=self.dtype) for item in batch["video"]]
+            # VAE encodes RGB video to Wan TI2V latent space:
+            # [3, T_video, H, W] -> [48, F_latent, H/16, W/16].
+            # With T_video=5 and 704x1280, this is [48, 2, 44, 80].  这里也是list，wanvae可以直接处理list，返回也是list
             latents = self.components.vae.encode(videos)
             if latents is None:
                 raise RuntimeError("VAE encode returned None")
             latents = [latent.to(self.device, dtype=self.dtype) for latent in latents]
+            condition_latents = None
+            if first_frame_is_clean:
+                # Official WanTI2V.i2v encodes the reference image separately
+                # and places it at latent time position 0. Dataset defaults
+                # ref_img to video[:, 0], but explicit ref_image metadata can
+                # provide a different image.
+                ref_videos = [item.to(self.device, dtype=self.dtype).unsqueeze(1) for item in batch["ref_img"]]
+                condition_latents = self.components.vae.encode(ref_videos)
+                if condition_latents is None:
+                    raise RuntimeError("VAE encode returned None for ref_img")
+                # ref_img: [3, H, W] -> [3, 1, H, W] -> [48, 1, H/16, W/16].
+                condition_latents = [latent.to(self.device, dtype=self.dtype) for latent in condition_latents]
+            # noisy_latents and targets have the same shape as latents.
+            # timesteps is [B]. In I2V/IT2V the first latent frame in
+            # noisy_latents uses ref_img as clean visual conditioning. 这里后面改流式需要改，然后替换第一帧
             noisy_latents, targets, timesteps = add_noise_to_latents(
                 latents=latents,
                 scheduler=self.scheduler,
                 device=self.device,
                 dtype=self.dtype,
                 first_frame_is_clean=first_frame_is_clean,
+                condition_latents=condition_latents,
             )
+            # contexts is list[[text_len, 4096]], then WanModel projects it to
+            # [B, text_len, dim]. TI2V 5B uses text_len=512 and dim=3072.
             contexts = self._get_text_context(batch)
+            # seq_len is the max number of transformer video tokens after the
+            # WanModel patch embedding. With patch_size=(1,2,2):
+            # seq_len = F_latent * (H_latent/2) * (W_latent/2).
+            # For [48, 2, 44, 80], seq_len = 2 * 22 * 40 = 1760.
             seq_len = self._max_seq_len(latents)
-            timestep_matrix = self._build_timestep_matrix(
+            # timestep_matrix is [B, seq_len]. The first latent frame tokens are
+            # zero in I2V/IT2V; other tokens use the sampled diffusion timestep.
+            timestep_matrix = self._build_timestep_matrix(  # [48, 2, 44, 80] WanModel patch size 是 (1, 2, 2)，所以 token grid 是：2*(44/2)*(80/2)=1760，前 1 * 22 * 40 = 880 个 token: 0，后 1 * 22 * 40 = 880 个 token: timestep
                 latents=latents,
                 timesteps=timesteps,
                 seq_len=seq_len,
                 first_frame_is_clean=first_frame_is_clean,
             )
-
+        # 自动混合精度
         autocast_ctx = (
             torch.autocast(device_type=self.device.type, dtype=self.dtype)
             if self.device.type == "cuda"
             else nullcontext()
         )
         with autocast_ctx:
+            # WanModel input/output is list[[48, F_latent, H/16, W/16]].
             pred = self.model(noisy_latents, t=timestep_matrix, context=contexts, seq_len=seq_len)
 
         pred_tensor = torch.stack([item.float() for item in pred])

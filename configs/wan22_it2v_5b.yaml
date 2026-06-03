@@ -8,7 +8,7 @@ model:  # 模型加载与可训练参数设置。
   checkpoint_dir: /mnt/data/nlp/user/qiaoqian/models/Wan2.2-TI2V-5B  # Wan2.2 TI2V 5B 权重目录，包含 DiT、VAE、T5 权重文件。
   model_type: ti2v  # WanModel 的模型类型标记；ti2v 支持文本到视频和图像条件视频路径。
   dtype: bf16  # 模型训练使用的数据类型；bf16 适合 A100/H100 等支持 bfloat16 的 GPU。
-  gradient_checkpointing: true  # 是否开启梯度检查点；开启后省显存但训练会更慢。
+  gradient_checkpointing: true  # 是否开启梯度检查点；true 会在 backward 重算 transformer blocks/head，用速度换显存。
   init_on_cpu: true  # 保留的初始化选项；当前加载器会直接把模型移动到训练 device。
   trainable_modules:  # 控制哪些 WanModel 参数参与训练；VAE 和 T5 始终冻结，不受这里控制。
     - "."  # "." 表示全量微调；也可填参数名子串，例如 "blocks.0" 或 "head" 做部分训练。
