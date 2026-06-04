@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import os
+import time
 from contextlib import nullcontext
 from typing import Any
 
@@ -158,25 +159,33 @@ class WanIT2VTrainer:
                     dataloader.sampler.set_epoch(epoch)
                 progress = tqdm(dataloader, disable=not self.dist.is_main, dynamic_ncols=True)
                 self.model.train()
+                step_timer = time.perf_counter()
                 for step, batch in enumerate(progress):
                     loss, logs = self.training_step(batch)
                     (loss / accum_steps).backward()
 
                     if (step + 1) % accum_steps == 0:
-                        self._clip_grad_norm(max_grad_norm)
+                        grad_norm = self._clip_grad_norm(max_grad_norm)
                         self.optimizer.step()
                         self.lr_scheduler.step()
                         self.optimizer.zero_grad(set_to_none=True)
                         self.global_step += 1
+                        step_end = time.perf_counter()
+                        logs["grad_norm"] = grad_norm
+                        logs["step_time"] = step_end - step_timer
+                        step_timer = step_end
 
                         if self.dist.is_main and self.global_step % log_steps == 0:
                             lr = self.optimizer.param_groups[0]["lr"]
                             progress.set_description(
-                                f"epoch={epoch} step={self.global_step} loss={logs['loss']:.4f} lr={lr:.2e}"
+                                f"epoch={epoch} step={self.global_step} loss={logs['loss']:.4f} "
+                                f"grad={logs['grad_norm']:.2f} time={logs['step_time']:.2f}s lr={lr:.2e}"
                             )
                             if self.writer is not None:
                                 self.writer.add_scalar("loss/total", logs["loss"], self.global_step)
                                 self.writer.add_scalar("loss/video", logs["loss_video"], self.global_step)
+                                self.writer.add_scalar("grad_norm", logs["grad_norm"], self.global_step)
+                                self.writer.add_scalar("step_time", logs["step_time"], self.global_step)
                                 self.writer.add_scalar("lr", lr, self.global_step)
                                 self.writer.flush()
                             self._log_train_metrics(logs=logs, lr=float(lr), epoch=epoch)
@@ -204,6 +213,8 @@ class WanIT2VTrainer:
             {
                 "train/loss": logs["loss"],
                 "train/loss_video": logs["loss_video"],
+                "train/grad_norm": logs["grad_norm"],
+                "train/step_time": logs["step_time"],
                 "train/lr": lr,
                 "train/epoch": epoch,
                 "train/global_step": self.global_step,
@@ -271,6 +282,10 @@ class WanIT2VTrainer:
             # contexts is list[[text_len, 4096]], then WanModel projects it to
             # [B, text_len, dim]. TI2V 5B uses text_len=512 and dim=3072.
             contexts = self._get_text_context(batch)
+            # audio_embs is list[[T_video, 12, 768]]. WanModel will build
+            # [B, F_latent, audio_context_tokens, dim] audio context internally.
+            audio_embs = self._get_audio_context(batch)
+            mask_clean_first_audio = self._mask_clean_first_audio(first_frame_is_clean)
             # seq_len is the max number of transformer video tokens after the
             # WanModel patch embedding. With patch_size=(1,2,2):
             # seq_len = F_latent * (H_latent/2) * (W_latent/2).
@@ -292,7 +307,14 @@ class WanIT2VTrainer:
         )
         with autocast_ctx:
             # WanModel input/output is list[[48, F_latent, H/16, W/16]].
-            pred = self.model(noisy_latents, t=timestep_matrix, context=contexts, seq_len=seq_len)
+            pred = self.model(
+                noisy_latents,
+                t=timestep_matrix,
+                context=contexts,
+                seq_len=seq_len,
+                audio_emb=audio_embs,
+                mask_clean_first_audio=mask_clean_first_audio,
+            )
 
         pred_tensor = torch.stack([item.float() for item in pred])
         target_tensor = torch.stack([item.float() for item in targets])
@@ -314,6 +336,27 @@ class WanIT2VTrainer:
             raise ValueError("Text encoder was not loaded; set text.condition_source=embedding or provide prompt_emb")
         with torch.no_grad():
             return [x.to(self.device, dtype=self.dtype) for x in self.components.text_encoder(batch["text"], self.device)]
+
+    def _get_audio_context(self, batch: dict[str, Any]) -> list[torch.Tensor] | None:
+        audio_cfg = self.cfg.get("audio", {})
+        if not isinstance(audio_cfg, dict) or not bool(audio_cfg.get("enabled", False)):
+            return None
+
+        audio_emb = batch.get("audio_emb")
+        if audio_emb is None or not all(item is not None for item in audio_emb):
+            raise ValueError("audio.enabled=true but batch has no audio_emb; check data.load_audio and metadata_keys.audio_emb")
+
+        audio_embs = [item.to(self.device, dtype=self.dtype) for item in audio_emb]
+        drop_prob = float(audio_cfg.get("drop_prob", 0.0))
+        if drop_prob > 0 and torch.rand((), device=self.device) < drop_prob:
+            audio_embs = [torch.zeros_like(item) for item in audio_embs]
+        return audio_embs
+
+    def _mask_clean_first_audio(self, first_frame_is_clean: bool) -> bool:
+        audio_cfg = self.cfg.get("audio", {})
+        if not isinstance(audio_cfg, dict) or not bool(audio_cfg.get("enabled", False)):
+            return False
+        return bool(first_frame_is_clean) and bool(audio_cfg.get("mask_clean_first_frame", True))
 
     def _max_seq_len(self, latents: list[torch.Tensor]) -> int:
         patch_t, patch_h, patch_w = self.components.patch_size
@@ -344,18 +387,27 @@ class WanIT2VTrainer:
             rows.append(row[:seq_len])
         return torch.stack(rows, dim=0)
 
-    def _clip_grad_norm(self, max_grad_norm: float) -> None:
-        if max_grad_norm <= 0:
-            return
+    def _clip_grad_norm(self, max_grad_norm: float) -> float:
+        clip_value = max_grad_norm if max_grad_norm > 0 else math.inf
         try:
             from torch.distributed.fsdp import FullyShardedDataParallel as FSDP
 
             if isinstance(self.model, FSDP):
-                self.model.clip_grad_norm_(max_grad_norm)
-                return
+                total_norm = self.model.clip_grad_norm_(clip_value)
+                return self._grad_norm_to_float(total_norm)
         except Exception:
             pass
-        torch.nn.utils.clip_grad_norm_([p for p in self.model.parameters() if p.requires_grad], max_grad_norm)
+        params = [p for p in self.model.parameters() if p.requires_grad and p.grad is not None]
+        if not params:
+            return 0.0
+        total_norm = torch.nn.utils.clip_grad_norm_(params, clip_value)
+        return self._grad_norm_to_float(total_norm)
+
+    @staticmethod
+    def _grad_norm_to_float(total_norm: torch.Tensor | float) -> float:
+        if torch.is_tensor(total_norm):
+            return float(total_norm.detach().float().cpu())
+        return float(total_norm)
 
     def save_checkpoint(self, identifier: str, epoch: int) -> None:
         barrier()

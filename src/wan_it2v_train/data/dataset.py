@@ -57,9 +57,34 @@ def _looks_like_path(value: str) -> bool:
 def pick_value(item: dict[str, Any], keys: list[str], default: Any = None) -> Any:
     """按别名列表从 metadata 中取第一个非空字段。"""
     for key in keys:
-        if key in item and item[key] not in (None, ""):
-            return item[key]
+        current: Any = item
+        for part in key.split("."):
+            if not isinstance(current, dict) or part not in current:
+                current = None
+                break
+            current = current[part]
+        if current not in (None, ""):
+            return current
     return default
+
+
+def _parse_float(value: Any) -> float | None:
+    if value in (None, ""):
+        return None
+    try:
+        if isinstance(value, str):
+            value = value.strip().removesuffix("s")
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def infer_n_frames_from_duration(duration: Any, fps: Any) -> int | None:
+    duration_value = _parse_float(duration)
+    fps_value = _parse_float(fps)
+    if duration_value is None or fps_value is None or duration_value <= 0 or fps_value <= 0:
+        return None
+    return max(1, int(round(duration_value * fps_value)))
 
 
 def vae_aligned_frames(n_frames: int, temporal_stride: int = 4) -> int:
@@ -151,12 +176,13 @@ class WanIT2VDataset(Dataset):
     Dataset 负责三件事：
     1. 把 metadata 标准化成内部字段；
     2. 根据 metadata 预先建立 bucket；
-    3. 在 __getitem__ 时按需加载视频、参考图和 prompt embedding。
+    3. 在 __getitem__ 时按需加载视频、参考图、prompt embedding 和可选音频 embedding。
 
     单个样本返回：
     - video: [C, T, H, W]，float32，范围约 [-1, 1]
     - ref_img: [C, H, W]，默认取视频第一帧
     - prompt_emb: [text_len, 4096] 或 None
+    - audio_emb: [T, 12, 768] 或 None，来自 vocals_emb_base_all
     - meta: 原始 metadata 加内部 "_*" 字段
     """
 
@@ -170,6 +196,7 @@ class WanIT2VDataset(Dataset):
         self.frame_stride = int(cfg.get("frame_stride", 1))
         self.text_len = int(cfg.get("text_len", 512))
         self.debug_no_media = bool(cfg.get("debug_no_media", False))
+        self.load_audio = bool(cfg.get("load_audio", False))
         self.keys = cfg.get("metadata_keys", {})
         self.bucket_policy = build_bucket_policy(cfg.get("bucket_policy", {}))
 
@@ -189,37 +216,45 @@ class WanIT2VDataset(Dataset):
         _n_frames 会先截断到 max_num_frames：bucket 应该反映训练实际会读取
         的最大帧数，而不是 metadata 里可能很长的原始视频总帧数。随后
         bucket policy 会再把帧数裁到 VAE 兼容的 4n+1。
+
+        _width/_height 使用训练配置里的目标尺寸，而不是 metadata 宽高。
+        当前 loader 会把所有视频中心裁剪并 resize 到 data.height/data.width；
+        如果 metadata 里的 width/height 不真实，用它们建 bucket 反而会把
+        实际同形状的样本拆散。
         """
         video_path = pick_value(item, self.keys.get("video", ["video", "file_path", "path"]))
         if self.video_root and video_path and not os.path.isabs(str(video_path)):
             video_path = os.path.join(self.video_root, str(video_path))
         text = pick_value(item, self.keys.get("text", ["text", "prompt", "caption"]), "")
         prompt_emb = pick_value(item, self.keys.get("prompt_emb", ["prompt_emb", "text_emb", "ovi_general_prompt_emb"]))
+        audio_emb = pick_value(item, self.keys.get("audio_emb", ["vocals_emb_base_all", "audio_emb"]))
         image_path = pick_value(item, self.keys.get("image", ["image", "ref_image", "start_image"]))
-        n_frames = pick_value(item, self.keys.get("n_frames", ["n_frames", "num_frames", "frames"]), self.max_num_frames)
-        width = pick_value(item, self.keys.get("width", ["width", "video_width"]), 0)
-        height = pick_value(item, self.keys.get("height", ["height", "video_height"]), 0)
+        n_frames = pick_value(item, self.keys.get("n_frames", [
+            "n_frames",
+            "num_frames",
+            "frames",
+        ]))
+        if n_frames is None:
+            n_frames = infer_n_frames_from_duration(
+                pick_value(item, self.keys.get("duration", ["duration", "durations"])),
+                pick_value(item, self.keys.get("fps", ["fps", "org_fps"])),
+            )
+        if n_frames is None:
+            n_frames = self.max_num_frames
         try:
             n_frames_int = min(int(n_frames), self.max_num_frames)
         except (TypeError, ValueError):
             n_frames_int = self.max_num_frames
-        try:
-            width_int = int(width)
-        except (TypeError, ValueError):
-            width_int = 0
-        try:
-            height_int = int(height)
-        except (TypeError, ValueError):
-            height_int = 0
         return {
             **item,
             "_video": str(video_path) if video_path is not None else "",
             "_text": str(text or ""),
             "_prompt_emb": str(prompt_emb) if prompt_emb is not None else "",
+            "_audio_emb": str(audio_emb) if audio_emb is not None else "",
             "_image": str(image_path) if image_path is not None else "",
             "_n_frames": n_frames_int,
-            "_width": width_int,
-            "_height": height_int,
+            "_width": self.width,
+            "_height": self.height,
         }
 
     def __len__(self) -> int:
@@ -248,11 +283,13 @@ class WanIT2VDataset(Dataset):
         sample = self.samples[sample_idx]
         video, ref_img = self._load_video_and_ref(sample)
         prompt_emb = self._load_prompt_emb(sample.get("_prompt_emb"))
+        audio_emb = self._load_audio_emb(sample.get("_audio_emb"), video_frames=video.shape[1]) if self.load_audio else None
         return {
             "video": video,
             "ref_img": ref_img,
             "text": sample.get("_text", ""),
             "prompt_emb": prompt_emb,
+            "audio_emb": audio_emb,
             "path": sample.get("_video", ""),
             "meta": sample,
         }
@@ -370,6 +407,52 @@ class WanIT2VDataset(Dataset):
             emb = torch.cat([emb, pad], dim=0)
         return emb[: self.text_len]
 
+    def _load_audio_emb(self, path: str | None, video_frames: int) -> torch.Tensor | None:
+        """读取逐视频帧的 wav2vec audio embedding，并对齐到视频帧数。
+
+        TalkVid 的 vocals_emb_base_all 当前是 [T_audio, 12, 768]：
+        T_audio 对应原始 25fps 视频帧，12 是 chinese-wav2vec2-base 的层数，
+        768 是每层 hidden dim。这里先对齐到实际读取的视频帧数；后续 trainer/model
+        再按 Wan VAE 的 4 帧压缩关系聚合成 latent-frame audio condition。
+        """
+        video_frames = max(1, int(video_frames))
+        if not path:
+            if self.debug_no_media:
+                return torch.zeros(video_frames, 12, 768, dtype=torch.float32)
+            return None
+        if not os.path.exists(path):
+            if self.debug_no_media:
+                return torch.zeros(video_frames, 12, 768, dtype=torch.float32)
+            raise FileNotFoundError(f"Audio embedding not found: {path}")
+
+        emb = torch.load(path, map_location="cpu", weights_only=False)
+        if isinstance(emb, dict):
+            for key in ("audio_emb", "vocals_emb_base_all", "emb", "features"):
+                if key in emb:
+                    emb = emb[key]
+                    break
+            else:
+                emb = next(value for value in emb.values() if torch.is_tensor(value))
+        if not torch.is_tensor(emb):
+            raise TypeError(f"Audio embedding must be a Tensor: {path}")
+
+        emb = emb.float()
+        if emb.dim() == 4 and emb.shape[0] == 1:
+            emb = emb.squeeze(0)
+        if emb.dim() != 3:
+            raise ValueError(f"Audio embedding must have shape [T, layers, dim], got {tuple(emb.shape)}: {path}")
+        if emb.shape[1] != 12 and emb.shape[0] == 12:
+            emb = emb.transpose(0, 1).contiguous()
+        if emb.shape[1] != 12:
+            raise ValueError(f"Audio embedding layer dimension should be 12, got {tuple(emb.shape)}: {path}")
+        if emb.shape[0] == 0:
+            raise ValueError(f"Audio embedding is empty: {path}")
+
+        if emb.shape[0] < video_frames:
+            pad = emb[-1:].expand(video_frames - emb.shape[0], -1, -1)
+            emb = torch.cat([emb, pad], dim=0)
+        return emb[:video_frames].contiguous()
+
 
 class WanBucketSampler(Sampler):
     """按 bucket 抽样的 Sampler。
@@ -448,6 +531,7 @@ def collate_it2v(batch: list[dict[str, Any]]) -> dict[str, Any]:
     # batch 内帧数按最短样本裁齐，避免同一 batch 内 VAE 时间位置不一致。
     # video: list[[3, T_video, H, W]]，ref_img: list[[3, H, W]]。
     # prompt_emb: list[[text_len, 4096]] 或 None。
+    # audio_emb: list[[T_video, 12, 768]] 或 None；如果启用，也按 batch 内最短视频帧数裁齐。
     out: dict[str, Any] = {
         "video": [item["video"][:, :min_frames].contiguous() for item in batch],
         "ref_img": [item["ref_img"].contiguous() for item in batch],
@@ -459,4 +543,11 @@ def collate_it2v(batch: list[dict[str, Any]]) -> dict[str, Any]:
         out["prompt_emb"] = [item.get("prompt_emb") for item in batch]
     else:
         out["prompt_emb"] = None
+    audio_items = [item.get("audio_emb") for item in batch]
+    if any(item is not None for item in audio_items):
+        if not all(item is not None for item in audio_items):
+            raise ValueError("Only part of the batch has audio_emb; check data.load_audio and metadata_keys.audio_emb")
+        out["audio_emb"] = [item[:min_frames].contiguous() for item in audio_items]
+    else:
+        out["audio_emb"] = None
     return out

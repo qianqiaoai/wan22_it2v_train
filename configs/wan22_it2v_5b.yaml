@@ -16,34 +16,49 @@ model:  # 模型加载与可训练参数设置。
   t5_checkpoint: models_t5_umt5-xxl-enc-bf16.pth  # T5 文本编码器权重文件名；仅在线编码文本时加载。
   t5_tokenizer: google/umt5-xxl  # T5 tokenizer 名称或路径；若 checkpoint_dir 下存在同名目录会优先用本地目录。
 
+audio:  # 音频条件配置；用于把 vocals_emb_base_all 注入 WanModel。
+  enabled: true  # 是否启用音频条件；true 时会挂载 AudioProjModel 和每层 audio cross-attention。
+  drop_prob: 0.2  # 音频条件 dropout 概率；整条 audio embedding 置零，用于让模型不过度依赖音频。
+  window_size: 5  # 每个视频帧使用的音频滑窗长度；参考 InfiniteTalk/旧项目的中心帧前后各 2 帧。
+  vae_scale: 4  # Wan VAE 时间压缩倍率；后续每 4 个视频帧聚合到 1 个 latent frame。
+  layers: 12  # chinese-wav2vec2-base 输出的层数；vocals_emb_base_all 当前形状是 [T, 12, 768]。
+  input_dim: 768  # chinese-wav2vec2-base 每层 hidden dim。
+  intermediate_dim: 512  # AudioProjModel 中间层维度；沿用旧项目/InfiniteTalk 的投影瓶颈。
+  context_tokens: 32  # 每个 latent frame 生成多少个 audio context token。
+  norm_output_audio: true  # 是否对投影后的 audio context token 做 LayerNorm。
+  zero_init_audio_output: true  # 是否把 audio cross-attention 输出层初始化为 0；true 表示初始不扰动原 Wan 权重。
+  mask_clean_first_frame: true  # I2V/IT2V 首个 latent 是 clean ref 时，是否清零第 0 个 latent frame 的 audio context。
+
 data:  # 数据集、视频读取、metadata 字段映射和 bucket 设置。
   metadata_paths:  # 训练 metadata 文件列表；支持 JSONL 或 JSON list。
-    - /mnt/data/nlp/user/qiaoqian/dataset/uni/metadata_wan_fps24_v3.jsonl  # 当前 uniTIAV metadata，包含 video、prompt embedding、帧数和宽高信息。
+    - /mnt/data/nlp/user/qiaoqian/newproject/wan22_it2v_train/raw_dataset/talkvid0918_16_9_13w.jsonl  # TalkVid 0918 16:9 metadata，包含 video/video_path、caption、caption_emb、duration/fps、width/height。
   video_root: ""  # 视频相对路径的根目录；为空时直接使用 metadata 里的路径。
-  height: 704  # 训练视频裁剪/缩放后的目标高度。
-  width: 1280  # 训练视频裁剪/缩放后的目标宽度。
+  height: 832  # 训练视频裁剪/缩放后的目标高度。704
+  width: 480  # 训练视频裁剪/缩放后的目标宽度。1280
   max_num_frames: 500  # 每个样本最多读取的视频帧数；实际会再对齐到 VAE 的 4n+1 帧格式。
   frame_stride: 1  # 视频抽帧步长；1 表示逐帧读取。
-  sample_fps: 24  # 数据集目标帧率记录；当前训练 loader 主要用于配置对齐和文档说明。
+  sample_fps: 25  # 数据集目标帧率记录；TalkVid 视频帧和 vocals_emb_base_all 都按 25fps 对齐。
   text_len: 512  # prompt embedding 或 T5 输出的最大 token 长度。
   dataloader_num_workers: 1  # DataLoader worker 数量；大于 0 时开启子进程加载数据。
   pin_memory: false  # 是否启用 DataLoader pin_memory；GPU 训练可按机器情况打开。
   debug_no_media: false  # 是否跳过真实视频和 embedding 读取，改用零张量做快速数据管线调试。
+  load_audio: true  # 是否从 metadata 读取 audio embedding；audio.enabled=true 时必须为 true。
   metadata_keys:  # metadata 字段别名映射；允许不同数据格式用不同字段名。
-    video: ["video", "file_path", "path"]  # 视频路径字段的候选名。
-    text: ["text", "prompt", "caption"]  # prompt 文本字段的候选名。
-    prompt_emb: ["prompt_emb", "text_emb", "ovi_general_prompt_emb"]  # prompt embedding 路径字段的候选名。
+    video: ["video", "video_path", "file_path", "path"]  # 视频路径字段的候选名；TalkVid 同时提供 video 和 video_path。
+    text: ["caption", "text", "prompt"]  # prompt 文本字段的候选名；TalkVid 使用 caption。
+    prompt_emb: ["caption_emb", "prompt_emb", "text_emb", "ovi_general_prompt_emb"]  # prompt embedding 路径字段的候选名；TalkVid 使用 caption_emb。
+    audio_emb: ["vocals_emb_base_all", "audio_emb"]  # 音频 embedding 路径字段的候选名；TalkVid 使用 vocals_emb_base_all。
     image: ["image", "ref_image", "start_image"]  # 参考图像路径字段的候选名；为空时默认使用视频第一帧。
     n_frames: ["n_frames", "num_frames", "frames"]  # 视频帧数字段的候选名。
-    width: ["width", "video_width"]  # 原始视频宽度字段的候选名。
-    height: ["height", "video_height"]  # 原始视频高度字段的候选名。
+    width: ["width", "video_width"]  # 原始视频宽度字段的候选名；当前固定尺寸训练不使用它建 bucket。
+    height: ["height", "video_height"]  # 原始视频高度字段的候选名；当前固定尺寸训练不使用它建 bucket。
   bucket_policy:  # bucket 采样策略；用于把相近长度/形状的样本放在同一批里。
     type: frame_resolution  # bucket 类型；frame_resolution 按 VAE 对齐帧数、宽高比和面积分组。
     round_to: 1  # 帧数 bucket 的取整粒度；1 表示不额外取整。
     temporal_stride: 4  # VAE 时间压缩步长；Wan2.2 VAE 要求视频长度按 4n+1 对齐。
     align_frames_to_vae: true  # 是否把样本帧数裁到 VAE 兼容的 4n+1。
     aspect_ratio_precision: 2  # 宽高比 bucket 的小数精度；2 表示保留两位尺度。
-    area_bucket: 262144  # 面积 bucket 粒度；按 width*height/area_bucket 分组。
+    area_bucket: 262144  # 面积 bucket 粒度；当前按训练目标 width*height/area_bucket 分组，不信任 metadata 宽高。
     sync_across_ranks: true  # 多卡时是否让各 rank 同步选择 bucket，减少不同步导致的形状差异。
     drop_small: false  # 是否丢弃样本数小于 batch_size 的 bucket；false 时小 bucket 会有放回采样。
 
@@ -83,7 +98,7 @@ training:  # 训练循环、优化器、保存和恢复设置。
 swanlab:  # SwanLab 可视化训练配置；只在主进程 rank 0 记录，避免多卡重复写同一组指标。
   enabled: false  # 是否启用 SwanLab；默认关闭，避免未安装、未登录或无网络时影响训练。
   project: wan22-it2v-train  # SwanLab 项目名；开启后实验会归到这个 project 下。
-  experiment_name: ""  # SwanLab 实验名；为空时由 SwanLab 自动生成。
+  experiment_name: "0603_test_1epoch"  # SwanLab 实验名；为空时由 SwanLab 自动生成。
   workspace: ""  # SwanLab 工作空间；为空时使用当前登录账号的默认空间。
   id: ""  # SwanLab 实验 ID；只有需要把指标续写到已有实验时填写。
   resume: ""  # SwanLab 续写模式；可填 allow、must、never 或 true/false，空值表示使用默认行为。

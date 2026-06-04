@@ -38,6 +38,7 @@ def load_wan_components(cfg: dict[str, Any], device: torch.device, dtype: torch.
     if str(model_cfg.get("model_type", "")).lower():
         model.model_type = str(model_cfg.get("model_type")).lower()
 
+    _set_audio_conditioning(model, cfg.get("audio", {}))
     _set_gradient_checkpointing(model, bool(model_cfg.get("gradient_checkpointing", False)))
     _set_trainable_modules(model, list(model_cfg.get("trainable_modules") or ["."]))
     model.to(device=device, dtype=dtype)
@@ -86,6 +87,30 @@ def _set_gradient_checkpointing(model: torch.nn.Module, enabled: bool) -> None:
         model.set_gradient_checkpointing(True)
     else:
         setattr(model, "gradient_checkpointing", True)
+
+
+def _set_audio_conditioning(model: torch.nn.Module, audio_cfg: dict[str, Any]) -> None:
+    if not isinstance(audio_cfg, dict) or not bool(audio_cfg.get("enabled", False)):
+        return
+    if not hasattr(model, "enable_audio_conditioning"):
+        raise RuntimeError("audio.enabled=true but WanModel does not support audio conditioning")
+
+    model.enable_audio_conditioning(
+        audio_window=int(audio_cfg.get("window_size", 5)),
+        vae_scale=int(audio_cfg.get("vae_scale", 4)),
+        audio_layers=int(audio_cfg.get("layers", 12)),
+        audio_dim=int(audio_cfg.get("input_dim", 768)),
+        intermediate_dim=int(audio_cfg.get("intermediate_dim", 512)),
+        context_tokens=int(audio_cfg.get("context_tokens", 32)),
+        norm_output_audio=bool(audio_cfg.get("norm_output_audio", True)),
+        zero_init_audio_output=bool(audio_cfg.get("zero_init_audio_output", True)),
+    )
+    rank_zero_print(
+        "Audio conditioning enabled: "
+        f"window={audio_cfg.get('window_size', 5)} "
+        f"vae_scale={audio_cfg.get('vae_scale', 4)} "
+        f"context_tokens={audio_cfg.get('context_tokens', 32)}"
+    )
 
 
 def _set_trainable_modules(model: torch.nn.Module, trainable_modules: list[str]) -> None:
